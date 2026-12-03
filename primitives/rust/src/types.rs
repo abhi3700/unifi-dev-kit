@@ -867,8 +867,15 @@ pub struct OcPayReceipt {
 	/// Block number
 	pub block_num: i64,
 	pub status: OcPayReceiptStatus,
+	/// Present when the backend recorded why the payment failed.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub failure_reason: Option<String>,
+	/// True when a reorged payment can use a direct retry without replaying the original
+	/// transaction.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub reorg_retryable: bool,
 	pub start_ts_us: i64,
-	/// timestamp @ `Confirmed` block status.
+	/// Time of confirmation or pre-submission failure, in microseconds.
 	pub end_ts_us: i64,
 }
 
@@ -892,6 +899,8 @@ impl Default for OcPayReceipt {
 			tx_hash: Default::default(),
 			block_num: Default::default(),
 			status: Default::default(),
+			failure_reason: None,
+			reorg_retryable: false,
 			start_ts_us: Default::default(),
 			end_ts_us: Default::default(),
 		}
@@ -899,6 +908,8 @@ impl Default for OcPayReceipt {
 }
 
 impl OcPayReceipt {
+	pub const INVALID_SIGNATURE: &'static str = "Invalid signature";
+
 	pub fn default_est_fee() -> String {
 		"0".to_owned()
 	}
