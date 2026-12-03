@@ -69,6 +69,8 @@ export interface PaymentReceipt {
   tx_hash: string;
   block_num: number;
   status: ReceiptStatus;
+  failure_reason?: string;
+  reorg_retryable?: boolean;
   start_ts_us: number;
   end_ts_us: number;
 }
