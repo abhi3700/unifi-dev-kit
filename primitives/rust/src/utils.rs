@@ -269,8 +269,8 @@ fn get_required_allowance(allowance: U256, target_amt: U256) -> U256 {
 	if is_suff { U256::ZERO } else { target_amt - allowance }
 }
 
-const PLATFORM_PAYMENT_FEE_BPS: u128 = 11_500;
-const PLATFORM_PAYMENT_FEE_MULTIPLIER: f64 = PLATFORM_PAYMENT_FEE_BPS as f64 / 10_000.0;
+const CUSTODIAL_EST_FEE_BPS: u128 = 11_500;
+const NON_CUSTODIAL_EST_FEE_MULTIPLIER: f64 = 1.18;
 
 /// Strict, checked parsing for payment drafts. Never truncate fractional digits or
 /// accept malformed fractional text while deciding whether a payment is affordable.
@@ -502,7 +502,7 @@ pub fn compute_est_fee_cw_bulkpay(
 	// integer arithmetic and round up once, after aggregating the whole batch.
 	let numerator = U256::from(gas_wei)
 		.checked_mul(gas_token_price)
-		.and_then(|value| value.checked_mul(U256::from(PLATFORM_PAYMENT_FEE_BPS)))
+		.and_then(|value| value.checked_mul(U256::from(CUSTODIAL_EST_FEE_BPS)))
 		.and_then(|value| value.checked_mul(U256::from(10).pow(U256::from(fee_coin.decimals()))))
 		.ok_or_eyre("Batch fee is too large")?;
 	let denominator = fee_coin_price
@@ -661,7 +661,7 @@ pub fn compute_est_fee_ncw(
 		true,
 		*gas_price,
 		*gas_token_price,
-		PLATFORM_PAYMENT_FEE_MULTIPLIER,
+		NON_CUSTODIAL_EST_FEE_MULTIPLIER,
 		price_denom,
 		coin_decimals,
 	)?;
@@ -714,7 +714,7 @@ pub fn compute_est_fee_ncw(
 			true,
 			*gas_price,
 			*gas_token_price,
-			PLATFORM_PAYMENT_FEE_MULTIPLIER,
+			NON_CUSTODIAL_EST_FEE_MULTIPLIER,
 			price_denom,
 			coin_decimals,
 		)?;
@@ -895,7 +895,7 @@ pub fn compute_est_fee_ncw_bulkpay(
 			false,
 			gas_price,
 			gas_token_price,
-			PLATFORM_PAYMENT_FEE_MULTIPLIER,
+			NON_CUSTODIAL_EST_FEE_MULTIPLIER,
 			price_denom,
 			fee_coin_decimals,
 		)?;
@@ -951,7 +951,7 @@ pub fn compute_est_fee_ncw_bulkpay(
 				false,
 				gas_price,
 				gas_token_price,
-				PLATFORM_PAYMENT_FEE_MULTIPLIER,
+				NON_CUSTODIAL_EST_FEE_MULTIPLIER,
 				fee_coin_price * 10f64.powi(gas_coin_decimals),
 				fee_coin_decimals,
 			)?;
@@ -1357,6 +1357,31 @@ mod tests {
 				.collect(),
 			..Default::default()
 		}
+	}
+
+	#[test]
+	fn non_custodial_payment_estimates_use_eighteen_percent_markup() {
+		let portfolio = ncw_prefetch_fixture();
+		let coin = StableCoin::USDT;
+		let params = PreOcpValuesNcwParams {
+			allowance: U256::MAX.to_string(),
+			balance: "100".into(),
+			gas_price: portfolio.gas_price,
+			gas_token_price: portfolio.gas_token_price,
+			coin_price: 1.0,
+			..Default::default()
+		};
+		let (.., single_fee) = compute_est_fee_ncw(
+			PreOcpPayload { chain: ChainName::Sepolia, coin },
+			"1",
+			&params,
+			false,
+			false,
+		)
+		.unwrap();
+		let batch = ncw_batch_quote(&portfolio, &[(coin, "1".into()), (coin, "1".into())]).unwrap();
+		assert_eq!(single_fee, "0.601800");
+		assert_eq!(batch[0].est_fee, "1.026600");
 	}
 
 	#[test]
