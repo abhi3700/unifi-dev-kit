@@ -863,6 +863,10 @@ pub struct OcPayReceipt {
 	pub fee_coin: Option<StableCoin>,
 	pub est_fee: String,
 	pub act_fee: String,
+	/// Refund attributable to this finalized self-custodial payment, in the fee coin.
+	/// For a batch, only its fee receipt carries the batch refund.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub refund_eligible: Option<String>,
 	pub tx_hash: String,
 	/// Block number
 	pub block_num: i64,
@@ -896,6 +900,7 @@ impl Default for OcPayReceipt {
 			fee_coin: None,
 			est_fee: Self::default_est_fee(),
 			act_fee: Self::default_act_fee(),
+			refund_eligible: None,
 			tx_hash: Default::default(),
 			block_num: Default::default(),
 			status: Default::default(),

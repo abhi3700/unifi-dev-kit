@@ -66,6 +66,8 @@ export interface PaymentReceipt {
   fee_coin?: StableCoin;
   est_fee: string;
   act_fee: string;
+  /** Refund in the fee coin, reported only on the finalized self-custodial fee receipt. */
+  refund_eligible?: string;
   tx_hash: string;
   block_num: number;
   status: ReceiptStatus;
