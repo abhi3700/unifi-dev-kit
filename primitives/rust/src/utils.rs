@@ -1085,10 +1085,18 @@ pub fn add_approval_cost_to_est_fee(
 	approval_cost: U256,
 ) -> eyre::Result<String> {
 	let fee_decimals = fee_coin.decimals();
-	let cost_decimals = StableCoin::default_decimals();
-	let mut est_fee_u256 = parse_human_fmt_to_u256(est_fee, fee_decimals, false)?;
+	let est_fee = parse_human_fmt_to_u256(est_fee, fee_decimals, false)?;
+	let total = est_fee
+		.checked_add(approval_cost_in_fee_coin(fee_coin, approval_cost)?)
+		.ok_or_eyre("Overflow while adding approval cost to estimated fee")?;
+	fmt_output(total, fee_decimals)
+}
 
-	let converted_cost = if fee_decimals == cost_decimals {
+/// Express the funded approval invoice in the stablecoin units used by the batch quote.
+pub fn approval_cost_in_fee_coin(fee_coin: StableCoin, approval_cost: U256) -> eyre::Result<U256> {
+	let fee_decimals = fee_coin.decimals();
+	let cost_decimals = StableCoin::default_decimals();
+	Ok(if fee_decimals == cost_decimals {
 		approval_cost
 	} else if fee_decimals > cost_decimals {
 		let scale = U256::from(10_u8).pow(U256::from((fee_decimals - cost_decimals) as u32));
@@ -1102,12 +1110,7 @@ pub fn add_approval_cost_to_est_fee(
 			.checked_add(scale - U256::from(1_u8))
 			.ok_or_eyre("Overflow while rounding approval cost")? /
 			scale
-	};
-
-	est_fee_u256 = est_fee_u256
-		.checked_add(converted_cost)
-		.ok_or_eyre("Overflow while adding approval cost to estimated fee")?;
-	fmt_output(est_fee_u256, fee_decimals)
+	})
 }
 
 /// Get total spend

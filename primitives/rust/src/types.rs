@@ -867,6 +867,10 @@ pub struct OcPayReceipt {
 	/// For a batch, only its fee receipt carries the batch refund.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub refund_eligible: Option<String>,
+	/// Settled sponsored approvals for the batch, denominated in `fee_coin`.
+	/// Only the batch fee receipt carries this total.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub batch_approval_fee: Option<String>,
 	pub tx_hash: String,
 	/// Block number
 	pub block_num: i64,
@@ -901,6 +905,7 @@ impl Default for OcPayReceipt {
 			est_fee: Self::default_est_fee(),
 			act_fee: Self::default_act_fee(),
 			refund_eligible: None,
+			batch_approval_fee: None,
 			tx_hash: Default::default(),
 			block_num: Default::default(),
 			status: Default::default(),
@@ -1873,6 +1878,9 @@ impl PayOnchainPayloadNcwBulk {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 pub struct PayOnchainNcwBulkRequest {
 	pub payload: PayOnchainPayloadNcwBulk,
+	/// Prepared approval transactions whose UniFi funding is included in the signed fee.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub sponsored_approval_tx_hashes: Vec<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub scheds: Option<Vec<Sched>>,
 	/// Persist the deduplicated recipients as one reusable contact batch.
@@ -2032,6 +2040,7 @@ mod public_payment_contract_tests {
 			scheds: None,
 			save_batch: true,
 			batch_name: Some("Payroll".to_owned()),
+			sponsored_approval_tx_hashes: Vec::new(),
 		};
 		let serialized = serde_json::to_value(request).unwrap();
 
