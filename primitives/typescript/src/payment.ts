@@ -68,6 +68,8 @@ export interface PaymentReceipt {
   act_fee: string;
   /** Refund in the fee coin, reported only on the finalized self-custodial fee receipt. */
   refund_eligible?: string;
+  /** Settled sponsored approvals in the fee coin, reported only on the batch fee receipt. */
+  batch_approval_fee?: string;
   tx_hash: string;
   block_num: number;
   status: ReceiptStatus;
@@ -195,4 +197,6 @@ export interface SelfCustodialPaymentRequest {
 
 export interface SelfCustodialBulkPaymentRequest extends SavePaymentBatch {
   payload: SignedPermit<SelfCustodialBulkPaymentBase>;
+  /** Prepared approvals whose UniFi funding is included in the signed fee. */
+  sponsored_approval_tx_hashes?: string[];
 }
