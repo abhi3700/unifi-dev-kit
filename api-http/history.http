@@ -34,7 +34,7 @@ GET {{HOST}}/v1/payment/onchain/bulkpay/{{BULK_PAY_ID}}
 @PENDING=true
 @DIRECTION=Sent
 
-# pending=true matches Processing and Confirmed receipts. Do not combine pending with status.
+# pending=true matches Submitted and Confirmed receipts. Do not combine pending with status.
 
 # -----------------------------------------------------------------------------
 # get_ocp_receipts: server-managed Redis pagination

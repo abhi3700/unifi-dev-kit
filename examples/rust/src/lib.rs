@@ -127,7 +127,7 @@ pub fn display_pay_receipt(receipt: OcPayReceipt) {
 
 	// Status with color
 	let status = match status {
-		unifi_sdk_primitives::types::OcPayReceiptStatus::Processing => "Processing".yellow().bold(),
+		unifi_sdk_primitives::types::OcPayReceiptStatus::Submitted => "Submitted".yellow().bold(),
 		unifi_sdk_primitives::types::OcPayReceiptStatus::Failed => "Failed".red().bold(),
 		unifi_sdk_primitives::types::OcPayReceiptStatus::Confirmed => "Confirmed".green().bold(),
 		unifi_sdk_primitives::types::OcPayReceiptStatus::Finalized =>
