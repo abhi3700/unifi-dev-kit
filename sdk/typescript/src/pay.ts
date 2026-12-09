@@ -28,6 +28,14 @@ import type { Transport } from "./transport.js";
 
 const onchain = "/payment/onchain";
 
+type WirePaymentReceipt = Omit<PaymentReceipt, "status"> & {
+  status: PaymentReceipt["status"] | "Processing";
+};
+
+function normalizePaymentReceipt({ status, ...receipt }: WirePaymentReceipt): PaymentReceipt {
+  return { ...receipt, status: status === "Processing" ? "Submitted" : status };
+}
+
 function paymentPair(userId: string, chain: ChainName, coin: StableCoin): string {
   return `${pathSegment(userId)}/${pathSegment(chain)}/${pathSegment(coin)}`;
 }
@@ -145,16 +153,24 @@ export function paymentMethods(transport: Transport) {
     getPaymentSessionStatus(sessionId: string): Promise<string> {
       return transport.request(`/payment/merchant/session/${pathSegment(sessionId)}`);
     },
-    getPaymentReceipt(receiptId: string): Promise<PaymentReceipt> {
-      return transport.request(`${onchain}/receipt/${pathSegment(receiptId)}`);
+    async getPaymentReceipt(receiptId: string): Promise<PaymentReceipt> {
+      const receipt = await transport.request<WirePaymentReceipt>(`${onchain}/receipt/${pathSegment(receiptId)}`);
+      return normalizePaymentReceipt(receipt);
     },
-    getBulkPaymentReceipts(bulkPayId: string): Promise<BulkPaymentReceiptGroup> {
-      return transport.request(`${onchain}/bulkpay/${pathSegment(bulkPayId)}`);
+    async getBulkPaymentReceipts(bulkPayId: string): Promise<BulkPaymentReceiptGroup> {
+      const group = await transport.request<Omit<BulkPaymentReceiptGroup, "receipts"> & { receipts: WirePaymentReceipt[] }>(
+        `${onchain}/bulkpay/${pathSegment(bulkPayId)}`,
+      );
+      return { ...group, receipts: group.receipts.map(normalizePaymentReceipt) };
     },
-    getPaymentHistory(
+    async getPaymentHistory(
       userId: string, sortByLatest: boolean, fromStart: boolean, query: PaymentHistoryQuery = {},
     ): Promise<PaymentHistory> {
-      return transport.request(`${onchain}/receipts/${pathSegment(userId)}/${sortByLatest}/${fromStart}`, { query });
+      const history = await transport.request<Omit<PaymentHistory, "receipts"> & { receipts: WirePaymentReceipt[] }>(
+        `${onchain}/receipts/${pathSegment(userId)}/${sortByLatest}/${fromStart}`,
+        { query },
+      );
+      return { ...history, receipts: history.receipts.map(normalizePaymentReceipt) };
     },
   };
 }

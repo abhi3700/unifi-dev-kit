@@ -3,7 +3,7 @@ import type { Contact } from "./contacts.js";
 import type { ChainName, StableCoin } from "./types.js";
 
 export const RECEIPT_STATUSES = [
-  "Processing",
+  "Submitted",
   "Failed",
   "Confirmed",
   "Finalized",

@@ -809,7 +809,7 @@ pub struct PayHistoryFilterParams {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub status: Option<OcPayReceiptStatus>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	/// `true` matches `Processing` and `Confirmed`; `false` excludes both states.
+	/// `true` matches `Submitted` and `Confirmed`; `false` excludes both states.
 	/// This filter cannot be combined with `status`.
 	pub pending: Option<bool>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -937,9 +937,10 @@ impl OcPayReceipt {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 pub enum OcPayReceiptStatus {
-	/// This is marked when Payment submitted to UniFi's sequencer.
+	/// The payment was submitted to UniFi's sequencer.
 	#[default]
-	Processing,
+	#[serde(alias = "Processing")]
+	Submitted,
 	/// Payment submitted to UniFi's sequencer is found as invalid (insufficient balance, etc..). \
 	/// NOTE: In case of NC op, this might happen. Checked via `scan_nc_op`.
 	Failed,
@@ -972,8 +973,8 @@ impl From<OcPayReceiptStatus> for Bson {
 }
 
 impl OcPayReceiptStatus {
-	pub fn is_processing(&self) -> bool {
-		self.eq(&Self::Processing)
+	pub fn is_submitted(&self) -> bool {
+		self.eq(&Self::Submitted)
 	}
 
 	pub fn is_confirmed(&self) -> bool {

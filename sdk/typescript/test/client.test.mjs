@@ -87,6 +87,23 @@ test("encodes receipt history continuations and preserves false query values", a
   assert.deepEqual([...url.searchParams], [["pending", "false"], ["cursor", "a+b"]]);
 });
 
+test("returns Submitted for both current and legacy receipt responses", async () => {
+  const receipt = { id: "receipt-id", status: "Submitted" };
+  const legacy = { ...receipt, status: "Processing" };
+  const group = { bulk_pay_id: "batch-id", receipts: [legacy, receipt] };
+  const history = { has_prev: true, receipts: [legacy, receipt], has_next: false };
+  const replies = [receipt, legacy, group, history];
+  const { client, calls } = setup(() => Response.json({ status: "200 OK", data: replies.shift() }));
+
+  assert.deepEqual(await client.getPaymentReceipt(receipt.id), receipt);
+  assert.deepEqual(await client.getPaymentReceipt(receipt.id), receipt);
+  assert.deepEqual(await client.getBulkPaymentReceipts(group.bulk_pay_id), { ...group, receipts: [receipt, receipt] });
+  assert.deepEqual(await client.getPaymentHistory("alice", true, true, { status: "Submitted" }), {
+    ...history, receipts: [receipt, receipt],
+  });
+  assert.equal(new URL(calls[3].url).searchParams.get("status"), "Submitted");
+});
+
 test("preserves the HTTP status and body and rejects malformed success envelopes", async () => {
   const { client } = setup(() => new Response("Unauthorized", { status: 401 }));
   await assert.rejects(client.healthCheck(), (error) => {
