@@ -33,7 +33,7 @@ if (needsApproval(chain, coin, quote.allowance, total)) {
     const base = { ...draft, est_fee: quote.est_fee, deadline: Math.floor(Date.now() / 1000) + 5 * 60 };
     // Fetch a nonce only when ready to sign. Keep this base unchanged through submission.
     const permit = await sdk.createSelfCustodialPaymentPermit(payer, base);
-    const proof = await signPermit(signer, permit, expected, base.deadline);
+    const proof = await signPermit(signer, permit, chain, expected, base.deadline);
     const receiptId = await sdk.createSelfCustodialPayment(payer, { payload: { base, ...proof, memo } })
       .catch((cause) => {
         throw new Error("Submission failed or status is unknown. Check payment history before trying again", { cause });

@@ -95,10 +95,14 @@ pub fn sign_permit(
 	deadline: u64,
 ) -> eyre::Result<(String, String)> {
 	let DomainPermitForSig { domain, permit } = response;
-	// UniFi's Anvil deployment uses the Sepolia chain ID.
+	let chain_id = match chain {
+		ChainName::Sepolia => 11_155_111_u64,
+		ChainName::Anvil => 61_155_111,
+		_ => eyre::bail!("Use Sepolia or Anvil"),
+	};
 	ensure!(
 		domain.name.as_deref() == Some("Permit2") &&
-			domain.chain_id == Some(U256::from(11_155_111)) &&
+			domain.chain_id == Some(U256::from(chain_id)) &&
 			domain.verifying_contract == Some(chain.get_permit2_sc_addr()) &&
 			domain.version.is_none() &&
 			domain.salt.is_none(),

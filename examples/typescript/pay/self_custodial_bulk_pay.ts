@@ -48,7 +48,7 @@ if (needsTokenApproval) {
     const base = { chain, batch, tot_est_fee: quote.tot_est_fee, deadline: Math.floor(Date.now() / 1000) + 5 * 60 };
     // Keep payment order, fee, and deadline unchanged after requesting the permit.
     const permit = await sdk.createSelfCustodialBulkPaymentPermit(payer, base);
-    const proof = await signPermit(signer, permit, expected, base.deadline);
+    const proof = await signPermit(signer, permit, chain, expected, base.deadline);
     const result = await sdk.createSelfCustodialBulkPayment(payer, { payload: { base, ...proof }, save_batch: false })
       .catch((cause) => {
         throw new Error("Submission failed or status is unknown. Check payment history before trying again", { cause });
