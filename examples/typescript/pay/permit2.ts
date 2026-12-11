@@ -67,13 +67,14 @@ export function expectedPermissions(amounts: readonly { coin: StableCoin; amount
 export async function signPermit(
   signer: ReturnType<typeof testSigner>,
   permit: DomainPermitForSignature,
+  chain: ReturnType<typeof testChain>,
   expected: ReturnType<typeof expectedPermissions>,
   deadline: number,
 ) {
   const typedData = toPermit2TypedData(permit);
   const { domain, message } = typedData;
-  // UniFi's Anvil deployment uses the Sepolia chain ID.
-  if (domain.name !== "Permit2" || domain.chainId !== 11155111n ||
+  const chainId = chain === "Anvil" ? 61155111n : 11155111n;
+  if (domain.name !== "Permit2" || domain.chainId !== chainId ||
       getAddress(domain.verifyingContract) !== permit2Address) {
     throw new Error("Unexpected Permit2 domain");
   }
