@@ -405,6 +405,7 @@ impl Sdk {
 				status,
 				pending,
 				direction,
+				payroll_only,
 				limit,
 				next_or_previous,
 			} = filter;
@@ -423,6 +424,10 @@ impl Sdk {
 
 			if let Some(pending) = pending {
 				query.push(format!("pending={pending}"));
+			}
+
+			if let Some(payroll_only) = payroll_only {
+				query.push(format!("payroll_only={payroll_only}"));
 			}
 
 			if let Some(direction) = direction {

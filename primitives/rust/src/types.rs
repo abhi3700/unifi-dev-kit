@@ -80,10 +80,28 @@ impl ChainProtocol {
 	}
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum RecipientCategory {
+	Employee,
+	Vendor,
+	Contractor,
+	Freelancer,
+	Other,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct RecipientProfile {
+	pub category: Option<RecipientCategory>,
+	pub preferred_asset: Option<StableCoin>,
+	pub preferred_network: Option<ChainName>,
+}
+
 /// A saved payment recipient. Addresses are unique within a chain protocol, so one EVM contact
 /// can be reused across Ethereum, Polygon, and every other EVM network.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Contact {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub profile: Option<RecipientProfile>,
 	pub id: String,
 	pub name: String,
 	pub protocol: ChainProtocol,
@@ -136,6 +154,8 @@ pub struct ContactListParams {
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct AddContactPayload {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub profile: Option<RecipientProfile>,
 	pub name: String,
 	pub protocol: ChainProtocol,
 	pub address: String,
@@ -276,6 +296,8 @@ pub struct ContactBatchViewPage {
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct UpdateContactPayload {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub profile: Option<RecipientProfile>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -814,6 +836,9 @@ pub struct PayHistoryFilterParams {
 	pub pending: Option<bool>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub direction: Option<PayHistoryDirection>,
+	/// Include business payouts and legacy UniFi Payroll pay-period memos.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub payroll_only: Option<bool>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub limit: Option<i64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -991,6 +1016,72 @@ impl OcPayReceiptStatus {
 	RkyvSerialize,
 	RkyvDeserialize,
 	Debug,
+	Default,
+	Serialize,
+	Deserialize,
+	Clone,
+	Copy,
+	PartialEq,
+	Eq,
+)]
+pub enum PayoutKind {
+	#[default]
+	Payroll,
+	Vendor,
+	Contractor,
+	Custom,
+}
+
+#[derive(
+	Archive, RkyvSerialize, RkyvDeserialize, Debug, Serialize, Deserialize, Clone, PartialEq, Eq,
+)]
+pub struct PayoutMetadata {
+	pub kind: PayoutKind,
+	pub name: String,
+	pub purpose: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub invoice: Option<String>,
+	/// Inclusive local calendar dates, independent of payment execution.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub period: Option<(String, String)>,
+}
+
+impl PayoutMetadata {
+	pub fn valid(&self) -> bool {
+		let text = |s: &str, max| {
+			!s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
+		};
+		let date = |s: &str| {
+			chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+				.ok()
+				.filter(|d| s.len() == 10 && d.to_string() == s)
+		};
+		text(&self.name, 64) &&
+			text(&self.purpose, 48) &&
+			self.invoice.as_ref().is_none_or(|s| text(s, 64)) &&
+			(self.kind != PayoutKind::Vendor || self.invoice.is_some()) &&
+			(self.kind != PayoutKind::Payroll || self.period.is_some()) &&
+			self.period.as_ref().is_none_or(|(a, b)| {
+				date(a).zip(date(b)).is_some_and(|(start, end)| start <= end)
+			})
+	}
+}
+
+fn deserialize_payout<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> Result<PayoutMetadata, D::Error> {
+	let value = <PayoutMetadata as serde::Deserialize>::deserialize(deserializer)?;
+	value
+		.valid()
+		.then_some(value)
+		.ok_or_else(|| serde::de::Error::custom("Invalid payout details"))
+}
+
+#[derive(
+	Archive,
+	RkyvSerialize,
+	RkyvDeserialize,
+	Debug,
 	Serialize,
 	Deserialize,
 	Default,
@@ -1006,6 +1097,7 @@ pub enum Memo {
 	/// For Salary/Payroll, Vendor payments, ..
 	BulkPay,
 	Custom(String),
+	Payout(#[serde(deserialize_with = "deserialize_payout")] PayoutMetadata),
 }
 
 impl Memo {
@@ -1037,6 +1129,10 @@ impl From<Memo> for String {
 			FliqPayMerchant => "FliqPayMerchant".to_string(),
 			BulkPay => "BulkPay".to_string(),
 			Custom(purpose) => Memo::normalize_custom_purpose(&purpose),
+			Payout(details) => format!(
+				"Payout:{}",
+				serde_json::to_string(&details).expect("payout fields serialize")
+			),
 		}
 	}
 }
@@ -1047,6 +1143,13 @@ impl FromStr for Memo {
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		use Memo::*;
 
+		if let Some(json) = s.strip_prefix("Payout:") {
+			let details: PayoutMetadata = serde_json::from_str(json).map_err(|e| e.to_string())?;
+			return details
+				.valid()
+				.then_some(Payout(details))
+				.ok_or_else(|| "Invalid payout details".into());
+		}
 		let parts: Vec<&str> = s.split(':').collect();
 		match parts.as_slice() {
 			["General"] => Ok(General),
@@ -1944,6 +2047,33 @@ pub struct BulkPayReceiptGroup {
 mod public_payment_contract_tests {
 	use super::*;
 	use serde_json::json;
+
+	#[test]
+	fn payout_memos_preserve_metadata_and_reject_invalid_business_fields() {
+		let mut payout = json!({
+			"kind": "Vendor", "name": "December hosting", "purpose": "Invoice",
+			"invoice": "INV:12", "period": ["2026-11-01", "2026-11-30"]
+		});
+		let memo: Memo = serde_json::from_value(json!({"Payout": payout})).unwrap();
+		assert_eq!(memo.to_string().parse::<Memo>().unwrap(), memo);
+		assert_eq!(serde_json::to_value(&memo).unwrap(), json!({"Payout": payout}));
+		for invalid in [
+			json!({"invoice":null}),
+			json!({"name":""}),
+			json!({"period":["2026-02-30","2026-03-01"]}),
+			json!({"period":["2026-12-01","2026-11-30"]}),
+			json!({"kind":"Payroll","period":null}),
+		] {
+			let mut modified = payout.clone();
+			modified.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+			assert!(serde_json::from_value::<Memo>(json!({"Payout":modified})).is_err());
+			assert!(format!("Payout:{modified}").parse::<Memo>().is_err());
+		}
+		payout["kind"] = json!("Contractor");
+		payout.as_object_mut().unwrap().remove("period");
+		payout.as_object_mut().unwrap().remove("invoice");
+		assert!(serde_json::from_value::<Memo>(json!({"Payout":payout})).is_ok());
+	}
 
 	fn payment_payload() -> PayOnchainPayload {
 		PayOnchainPayload {
