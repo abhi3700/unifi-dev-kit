@@ -1,6 +1,13 @@
-import type { ChainProtocol } from "./types.js";
+import type { ChainProtocol, StableCoin, ChainName } from "./types.js";
+
+export interface RecipientProfile {
+  category?: "Employee" | "Vendor" | "Contractor" | "Freelancer" | "Other" | null;
+  preferred_asset?: StableCoin | null;
+  preferred_network?: ChainName | null;
+}
 
 export interface ContactInput {
+  profile?: RecipientProfile;
   name: string;
   protocol: ChainProtocol;
   address: string;

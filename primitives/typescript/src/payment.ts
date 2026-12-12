@@ -21,11 +21,20 @@ export interface PaymentPreflight {
   contacts_next_cursor?: string;
 }
 
+export interface PayoutMetadata {
+  kind: "Payroll" | "Vendor" | "Contractor" | "Custom";
+  name: string;
+  purpose: string;
+  invoice?: string;
+  period?: [string, string];
+}
+
 export type PaymentMemo =
   | "General"
   | "FliqPay"
   | "FliqPayMerchant"
   | "BulkPay"
+  | { Payout: PayoutMetadata }
   | { Custom: string }
   | { SubscribeApi: [ApiPlan, PaidPlanDuration] };
 
@@ -86,6 +95,7 @@ export interface PaymentHistoryQuery {
   /** Mutually exclusive with status. */
   pending?: boolean;
   direction?: "Sent" | "Received";
+  payroll_only?: boolean;
   limit?: number;
   next_or_previous?: boolean;
   cursor?: string;
