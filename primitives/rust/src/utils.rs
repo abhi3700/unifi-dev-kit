@@ -224,7 +224,6 @@ fn calc_ncw_est_fee_snapshot(
 	is_single_or_bulkadminfee: bool,
 	gas_price: u128,
 	gas_token_price: f64,
-	platform_payment_fee_multiplier: f64,
 	price_denom: f64,
 	coin_decimals: u8,
 ) -> eyre::Result<(U256, U256)> {
@@ -243,21 +242,16 @@ fn calc_ncw_est_fee_snapshot(
 		is_single_or_bulkadminfee,
 	);
 
-	// fee = (gas_usage * gas_price * gas_token_price * platform_multiplier)
-	//       / price_denom
-	let est_gas_fee = (est_gas_usage * gas_price) as f64;
-	let est_fee_f64 = est_gas_fee * gas_token_price * platform_payment_fee_multiplier / price_denom;
-	let est_fee_u256 = minimum_estimated_fee(parse_human_fmt_to_u256(
-		&est_fee_f64.to_string(),
-		coin_decimals,
-		false,
-	)?);
+	// Estimated network gas, converted to the selected fee coin.
+	let gas_wei = est_gas_usage.checked_mul(gas_price).ok_or_eyre("Gas fee is too large")?;
+	let est_fee_f64 = gas_wei as f64 * gas_token_price / price_denom;
+	let est_fee_u256 = parse_human_fmt_to_u256(&est_fee_f64.to_string(), coin_decimals, false)?;
 
 	Ok((est_fee_u256, required_allowance_val))
 }
 
-/// Keep a valid payment quote non-zero after applying the platform multiplier and converting it
-/// to the fee token's base units. Very low testnet gas prices can otherwise truncate to zero.
+/// Keep a valid payment quote non-zero after adding gas and the fixed platform fee in fee-token
+/// base units. Very low testnet gas prices can otherwise truncate to zero.
 fn minimum_estimated_fee(fee: U256) -> U256 {
 	fee.max(U256::from(1_u8))
 }
@@ -269,8 +263,30 @@ fn get_required_allowance(allowance: U256, target_amt: U256) -> U256 {
 	if is_suff { U256::ZERO } else { target_amt - allowance }
 }
 
-const CUSTODIAL_EST_FEE_BPS: u128 = 11_500;
-const NON_CUSTODIAL_EST_FEE_MULTIPLIER: f64 = 1.18;
+fn usd_price_units(price: f64) -> eyre::Result<U256> {
+	ensure!(price.is_finite() && price > 0.0, "Invalid coin price");
+	let units = parse_payment_amount(&format!("{price:.18}"), StableCoin::DAI)?;
+	ensure!(!units.is_zero(), "Coin price is below supported precision");
+	Ok(units)
+}
+
+/// Fixed UniFi platform fee for one recipient, rounded up to a transferable unit of the fee coin.
+pub fn platform_payment_fee_units(
+	chain: ChainName,
+	fee_coin: StableCoin,
+	fee_coin_price: f64,
+) -> eyre::Result<U256> {
+	let fee_microusd = chain.platform_payment_fee_usd_micros();
+	if fee_microusd == 0 {
+		return Ok(U256::ZERO)
+	}
+	let usd_per_coin = usd_price_units(fee_coin_price)?;
+	// The price uses 18 decimal places and the fee uses six. Convert both to the same USD scale,
+	// then convert the quotient from whole coins to the fee coin's base units.
+	let scaled_fee =
+		U256::from(fee_microusd) * U256::from(10).pow(U256::from(12 + fee_coin.decimals()));
+	Ok(scaled_fee.div_ceil(usd_per_coin))
+}
 
 /// Strict, checked parsing for payment drafts. Never truncate fractional digits or
 /// accept malformed fractional text while deciding whether a payment is affordable.
@@ -460,22 +476,20 @@ pub fn compute_est_fee_cw_bulkpay(
 ) -> eyre::Result<String> {
 	ensure!(!payments_per_coin.is_empty(), "No recipients");
 	ensure!(payments_per_coin.contains_key(&fee_coin), "Fee coin is not selected");
-	let usd_units = |price: f64| -> eyre::Result<U256> {
-		ensure!(price.is_finite() && price > 0.0, "Invalid coin price");
-		let units = parse_payment_amount(&format!("{price:.18}"), StableCoin::DAI)?;
-		ensure!(!units.is_zero(), "Coin price is below supported precision");
-		Ok(units)
-	};
-	let gas_token_price = usd_units(params.gas_token_price)?;
+	let gas_token_price = usd_price_units(params.gas_token_price)?;
 	let fee_coin_entry = params
 		.coin_entries
 		.iter()
 		.find(|entry| entry.coin == fee_coin)
 		.ok_or_eyre("Missing fee coin")?;
-	let fee_coin_price = usd_units(fee_coin_entry.coin_price)?;
+	let fee_coin_price = usd_price_units(fee_coin_entry.coin_price)?;
 	let mut total_gas = 0_u128;
+	let mut recipient_count = 0_u64;
 	for (coin, count) in payments_per_coin {
 		ensure!(*count > 0, "Recipient count must be positive");
+		recipient_count = recipient_count
+			.checked_add(u64::from(*count))
+			.ok_or_eyre("Recipient count is too large")?;
 		let entry = params
 			.coin_entries
 			.iter()
@@ -502,15 +516,17 @@ pub fn compute_est_fee_cw_bulkpay(
 	// integer arithmetic and round up once, after aggregating the whole batch.
 	let numerator = U256::from(gas_wei)
 		.checked_mul(gas_token_price)
-		.and_then(|value| value.checked_mul(U256::from(CUSTODIAL_EST_FEE_BPS)))
 		.and_then(|value| value.checked_mul(U256::from(10).pow(U256::from(fee_coin.decimals()))))
 		.ok_or_eyre("Batch fee is too large")?;
 	let denominator = fee_coin_price
 		.checked_mul(U256::from(10).pow(U256::from(chain.to_gas_coin().decimals())))
-		.and_then(|value| value.checked_mul(U256::from(10_000)))
 		.ok_or_eyre("Fee price denominator is too large")?;
-	let fee = (numerator / denominator)
-		.checked_add(U256::from(u8::from(!(numerator % denominator).is_zero())))
+	let platform_fee = platform_payment_fee_units(chain, fee_coin, fee_coin_entry.coin_price)?
+		.checked_mul(U256::from(recipient_count))
+		.ok_or_eyre("Batch platform fee is too large")?;
+	let fee = numerator
+		.div_ceil(denominator)
+		.checked_add(platform_fee)
 		.ok_or_eyre("Batch fee is too large")?;
 	fmt_output(minimum_estimated_fee(fee), fee_coin.decimals())
 }
@@ -626,7 +642,7 @@ pub fn compute_est_fee_ncw(
 
 	let coin_decimals = coin.decimals();
 	let allowance = U256::from_str(allowance_str).wrap_err("Failed to parse allowance")?;
-	let mut tot_amount = parse_human_fmt_to_u256(amt_or_tot_amount, coin_decimals, false)
+	let tot_amount = parse_human_fmt_to_u256(amt_or_tot_amount, coin_decimals, false)
 		.wrap_err("Failed to parse amount")?;
 
 	// NOTE: Disabled because the Pay UI should display estimated fees before the user
@@ -647,24 +663,29 @@ pub fn compute_est_fee_ncw(
 	// Formula: coin_price * 10^(gas_coin_decimals)
 	let gas_coin_decimals = chain.to_gas_coin().decimals() as i32;
 	let price_denom = coin_price * 10f64.powi(gas_coin_decimals);
+	let platform_fee = platform_payment_fee_units(chain, coin, *coin_price)?;
 
 	// 4. Define Calculation Logic (Closure to handle repetition)
 	// Returns: (Calculated Fee U256, Required allowance val)
 	// NOTE: Add platform_fee on top of network fee.
+	let estimate = |target_amt| -> eyre::Result<(U256, U256)> {
+		let (network_fee, required_allowance) = calc_ncw_est_fee_snapshot(
+			allowance,
+			target_amt,
+			approve,
+			permit_transfer_from,
+			true,
+			*gas_price,
+			*gas_token_price,
+			price_denom,
+			coin_decimals,
+		)?;
+		let fee = network_fee.checked_add(platform_fee).ok_or_eyre("Payment fee is too large")?;
+		Ok((minimum_estimated_fee(fee), required_allowance))
+	};
 
 	// 5. Initial Calculation
-	let (mut est_fee_u256, mut required_allowance_val) = calc_ncw_est_fee_snapshot(
-		allowance,
-		tot_amount,
-		approve,
-		permit_transfer_from,
-		true,
-		*gas_price,
-		*gas_token_price,
-		NON_CUSTODIAL_EST_FEE_MULTIPLIER,
-		price_denom,
-		coin_decimals,
-	)?;
+	let (mut est_fee_u256, mut required_allowance_val) = estimate(tot_amount)?;
 
 	// 6. Conditional Re-calculation (Fee-Excl. Case)
 	//
@@ -698,26 +719,18 @@ pub fn compute_est_fee_ncw(
 	// - Further iterations are unnecessary as the system stabilizes quickly.
 	// - For `fee_incl`, this step is skipped because `amount` already represents total spend.
 	if !is_fee_incl {
-		tot_amount = tot_amount
+		let initial_spend = tot_amount
 			.checked_add(est_fee_u256)
 			.ok_or_eyre("Amount plus fee is too large")?;
-		if !use_in_ui && tot_amount.gt(&balance) {
+		// Check if adding the fee pushed us over the allowance threshold.
+		(est_fee_u256, _) = estimate(initial_spend)?;
+		let total_spend = tot_amount
+			.checked_add(est_fee_u256)
+			.ok_or_eyre("Amount plus fee is too large")?;
+		if !use_in_ui && total_spend.gt(&balance) {
 			return Err(UfiError::InsufficientBalance.into())
 		}
-
-		// Check if adding the fee pushed us over the allowance threshold
-		(est_fee_u256, required_allowance_val) = calc_ncw_est_fee_snapshot(
-			allowance,
-			tot_amount,
-			approve,
-			permit_transfer_from,
-			true,
-			*gas_price,
-			*gas_token_price,
-			NON_CUSTODIAL_EST_FEE_MULTIPLIER,
-			price_denom,
-			coin_decimals,
-		)?;
+		required_allowance_val = get_required_allowance(allowance, total_spend);
 	}
 
 	// 7. Format Output
@@ -835,6 +848,7 @@ pub fn compute_est_fee_ncw_bulkpay(
 
 	let mut coin_entries = HashMap::with_capacity(params_coin_entries.len());
 	let mut total_est_fee_u256 = U256::ZERO;
+	let mut recipient_count = 0_u64;
 	let gas_coin_decimals = chain.to_gas_coin().decimals() as i32;
 
 	let mut fee_coin_balance = U256::ZERO;
@@ -861,7 +875,7 @@ pub fn compute_est_fee_ncw_bulkpay(
 
 		let GasEstimate { approve, permit_transfer_from, .. } = chain.get_gas_usage_limit(None);
 
-		// fee = (gas_usage * gas_price * gas_token_price * platform_multiplier)
+		// network fee = (gas_usage * gas_price * gas_token_price)
 		//       / (coin_price * 10^(gas_coin_decimals))
 		// All gas costs are paid in the fee coin, including transfers of other coins.
 		let price_denom = fee_coin_price * 10f64.powi(gas_coin_decimals);
@@ -870,6 +884,9 @@ pub fn compute_est_fee_ncw_bulkpay(
 			.get(&coin)
 			.ok_or_eyre(format!("Failed to get pay count for {coin}"))?
 			.to_owned();
+		recipient_count = recipient_count
+			.checked_add(u64::from(payment_count))
+			.ok_or_eyre("Recipient count is too large")?;
 		// NOTE:
 		// - In a bulk batch, only **one `approve`** is required per coin (if allowance is
 		//   insufficient).
@@ -895,7 +912,6 @@ pub fn compute_est_fee_ncw_bulkpay(
 			false,
 			gas_price,
 			gas_token_price,
-			NON_CUSTODIAL_EST_FEE_MULTIPLIER,
 			price_denom,
 			fee_coin_decimals,
 		)?;
@@ -926,13 +942,19 @@ pub fn compute_est_fee_ncw_bulkpay(
 		);
 	}
 
+	let platform_fee = platform_payment_fee_units(chain, fee_coin, fee_coin_price)?
+		.checked_mul(U256::from(recipient_count))
+		.ok_or_eyre("Batch platform fee is too large")?;
+	let mut fee = minimum_estimated_fee(
+		denormalize_est_fee_u256(total_est_fee_u256, max_decimals, fee_coin_decimals)?
+			.checked_add(platform_fee)
+			.ok_or_eyre("Batch fee is too large")?,
+	);
+
 	// Same reasoning as single-pay, but only do this for `fee_coin == coin`.
 	// for fee-excl, total spend becomes (fee_coin_totamount + tot_est_fee), which can change
 	// allowance sufficiency, so recompute using the updated spend i.e. `fee_coin_totamount`.
 	if !is_fee_incl {
-		// denormalize total_est_fee_u256 before adding.
-		let mut fee =
-			denormalize_est_fee_u256(total_est_fee_u256, max_decimals, fee_coin_decimals)?;
 		let initial_amount = fee_coin_totamount;
 		fee_coin_totamount =
 			initial_amount.checked_add(fee).ok_or_eyre("Amount plus fee is too large")?;
@@ -951,17 +973,10 @@ pub fn compute_est_fee_ncw_bulkpay(
 				false,
 				gas_price,
 				gas_token_price,
-				NON_CUSTODIAL_EST_FEE_MULTIPLIER,
 				fee_coin_price * 10f64.powi(gas_coin_decimals),
 				fee_coin_decimals,
 			)?;
 			fee = fee.checked_add(extra_fee).ok_or_eyre("Fee is too large")?;
-			total_est_fee_u256 = normalize_est_fee_u256(
-				fee,
-				fee_coin_decimals,
-				max_decimals,
-				"bulk fee with approval",
-			)?;
 			fee_coin_totamount =
 				initial_amount.checked_add(fee).ok_or_eyre("Amount plus fee is too large")?;
 		}
@@ -980,10 +995,7 @@ pub fn compute_est_fee_ncw_bulkpay(
 		entry.allowance.required_allowance = required_allowance;
 	}
 
-	let total_est_fee_in_fee_coin_decimals =
-		denormalize_est_fee_u256(total_est_fee_u256, max_decimals, fee_coin_decimals)?;
-
-	let tot_est_fee = fmt_output(total_est_fee_in_fee_coin_decimals, fee_coin_decimals)?;
+	let tot_est_fee = fmt_output(fee, fee_coin_decimals)?;
 
 	Ok(PreOcpValuesNcwBulk { coin_entries, tot_est_fee })
 }
@@ -1363,7 +1375,7 @@ mod tests {
 	}
 
 	#[test]
-	fn non_custodial_payment_estimates_use_eighteen_percent_markup() {
+	fn non_custodial_payment_estimates_add_fixed_fee_to_network_cost() {
 		let portfolio = ncw_prefetch_fixture();
 		let coin = StableCoin::USDT;
 		let params = PreOcpValuesNcwParams {
@@ -1374,17 +1386,93 @@ mod tests {
 			coin_price: 1.0,
 			..Default::default()
 		};
-		let (.., single_fee) = compute_est_fee_ncw(
-			PreOcpPayload { chain: ChainName::Sepolia, coin },
-			"1",
-			&params,
-			false,
-			false,
-		)
-		.unwrap();
-		let batch = ncw_batch_quote(&portfolio, &[(coin, "1".into()), (coin, "1".into())]).unwrap();
-		assert_eq!(single_fee, "0.601800");
-		assert_eq!(batch[0].est_fee, "1.026600");
+		let items = [(coin, "1".into()), (coin, "1".into())];
+		for (chain, expected_single, expected_batch) in [
+			(ChainName::Sepolia, "0.510000", "0.870000"),
+			(ChainName::Ethereum, "0.511000", "0.872000"),
+			(ChainName::Polygon, "0.510500", "0.871000"),
+		] {
+			let (.., single_fee) =
+				compute_est_fee_ncw(PreOcpPayload { chain, coin }, "1", &params, false, false)
+					.unwrap();
+			let batch = payment_batch_quote(
+				PaymentBatchParams::NonCustodial { chain, params: &portfolio },
+				&items,
+			)
+			.unwrap();
+			assert_eq!(single_fee, expected_single, "{chain}");
+			assert_eq!(batch[0].est_fee, expected_batch, "{chain}");
+		}
+	}
+
+	#[test]
+	fn fixed_platform_fee_uses_fee_coin_price_and_decimals() {
+		let fee = platform_payment_fee_units;
+		assert_eq!(fee(ChainName::Ethereum, StableCoin::USDC, 1.0).unwrap(), U256::from(1_000));
+		assert_eq!(fee(ChainName::Polygon, StableCoin::USDT, 0.75).unwrap(), U256::from(667));
+		assert_eq!(
+			fee(ChainName::Ethereum, StableCoin::DAI, 0.5).unwrap(),
+			U256::from(2_000_000_000_000_000_u64)
+		);
+		for test_chain in [ChainName::Anvil, ChainName::Sepolia] {
+			assert_eq!(fee(test_chain, StableCoin::USDC, 1.0).unwrap(), U256::ZERO);
+		}
+		assert!(fee(ChainName::Ethereum, StableCoin::USDT, f64::NAN).is_err());
+	}
+
+	#[test]
+	fn mixed_batches_charge_a_fee_for_every_recipient_in_the_last_coin() {
+		let fee_coin = StableCoin::USDC;
+		let items = [(StableCoin::DAI, "1".into()), (fee_coin, "2".into()), (fee_coin, "3".into())];
+		let mut custodial = custodial_prefetch_fixture();
+		custodial.gas_price = 0;
+		custodial
+			.coin_entries
+			.iter_mut()
+			.find(|entry| entry.coin == fee_coin)
+			.unwrap()
+			.coin_price = 0.75;
+		let mut non_custodial = ncw_prefetch_fixture();
+		non_custodial.gas_price = 0;
+		non_custodial
+			.coin_entries
+			.iter_mut()
+			.find(|entry| entry.coin == fee_coin)
+			.unwrap()
+			.coin_price = 0.75;
+		let chain = ChainName::Polygon;
+		for params in [
+			PaymentBatchParams::Custodial { chain, params: &custodial },
+			PaymentBatchParams::NonCustodial { chain, params: &non_custodial },
+		] {
+			let rows = payment_batch_quote(params, &items).unwrap();
+			let fee = rows.iter().find(|row| row.coin == fee_coin).unwrap();
+			assert_eq!(fee.est_fee, "0.002001");
+			let dai = rows.iter().find(|row| row.coin == StableCoin::DAI).unwrap();
+			assert!(parse_payment_amount(&dai.est_fee, dai.coin).unwrap().is_zero());
+		}
+	}
+
+	#[test]
+	fn non_custodial_fixed_fee_crosses_allowance_and_checks_full_spend() {
+		let coin = StableCoin::USDT;
+		let payload = PreOcpPayload { chain: ChainName::Ethereum, coin };
+		let mut params = PreOcpValuesNcwParams {
+			allowance: "1510000".into(),
+			balance: "1.6".into(),
+			gas_price: 1_000_000_000,
+			gas_token_price: 3000.0,
+			coin_price: 1.0,
+			..Default::default()
+		};
+		let err = compute_est_fee_ncw(payload, "1", &params, false, false).unwrap_err();
+		assert!(matches!(err.downcast_ref::<UfiError>(), Some(UfiError::InsufficientBalance)));
+		params.balance = "2".into();
+		let (sufficient, required_allowance, _, fee) =
+			compute_est_fee_ncw(payload, "1", &params, false, false).unwrap();
+		assert!(!sufficient);
+		assert_eq!(fee, "0.811000");
+		assert_eq!(required_allowance, "0.301000");
 	}
 
 	#[test]
@@ -1492,10 +1580,10 @@ mod tests {
 	fn payment_batch_reserves_fee_before_assigning_available_balance() {
 		let mut params = custodial_prefetch_fixture();
 		let items = [(StableCoin::USDT, "50".into()), (StableCoin::USDT, "50".into())];
-		params.coin_entries[0].balance = "100.552000".into();
+		params.coin_entries[0].balance = "100.480000".into();
 		let exact = custodial_batch_quote(&params, &items).unwrap();
 		assert!(exact[0].insufficient_recipients.is_empty());
-		params.coin_entries[0].balance = "100.551999".into();
+		params.coin_entries[0].balance = "100.479999".into();
 		let short = custodial_batch_quote(&params, &items).unwrap();
 		assert_eq!(short[0].insufficient_recipients, vec![1]);
 		assert!(short[0].shortfall.is_some());
@@ -1522,18 +1610,18 @@ mod tests {
 	#[test]
 	fn payment_batch_custodial_recalculates_one_fee_with_recipient_count() {
 		let mut portfolio = custodial_prefetch_fixture();
-		portfolio.coin_entries[0].balance = "100.552000".into();
+		portfolio.coin_entries[0].balance = "100.480000".into();
 		let coin = portfolio.coin_entries[0].coin;
 		let items = [(coin, "50".into()), (coin, "50".into())];
 		let row = custodial_batch_quote(&portfolio, &items).unwrap().remove(0);
 		assert!(row.shortfall.is_none());
 		assert_eq!(
 			parse_payment_amount(&row.est_fee, coin).unwrap(),
-			parse_payment_amount("0.552", coin).unwrap()
+			parse_payment_amount("0.48", coin).unwrap()
 		);
 		let single = custodial_batch_quote(&portfolio, &items[..1]).unwrap();
-		assert_eq!(single[0].est_fee, "0.276000");
-		portfolio.coin_entries[0].balance = "100.551999".into();
+		assert_eq!(single[0].est_fee, "0.240000");
+		portfolio.coin_entries[0].balance = "100.479999".into();
 		assert!(custodial_batch_quote(&portfolio, &items).unwrap()[0].shortfall.is_some());
 	}
 
@@ -1574,8 +1662,8 @@ mod tests {
 		let single = custodial_batch_quote(&params, &[(coin, "1".into())]).unwrap();
 		let double =
 			custodial_batch_quote(&params, &[(coin, "1".into()), (coin, "1".into())]).unwrap();
-		assert_eq!(single[0].est_fee, "0.693450");
-		assert_eq!(double[0].est_fee, "0.969450");
+		assert_eq!(single[0].est_fee, "0.603000");
+		assert_eq!(double[0].est_fee, "0.843000");
 	}
 
 	#[test]
@@ -1596,7 +1684,7 @@ mod tests {
 		assert!(parse_payment_amount(&usdt.est_fee, usdt.coin).unwrap().is_zero());
 		assert_eq!(
 			parse_payment_amount(&dai.est_fee, dai.coin).unwrap(),
-			parse_payment_amount("0.552", dai.coin).unwrap()
+			parse_payment_amount("0.48", dai.coin).unwrap()
 		);
 		assert!(after.iter().all(|row| row.shortfall.is_none()));
 	}
@@ -1610,10 +1698,10 @@ mod tests {
 		let items = [(StableCoin::USDT, "1".into()), (StableCoin::USDC, "1".into())];
 		let both = custodial_batch_quote(&params, &items).unwrap();
 		let fee = both.iter().find(|row| row.coin == StableCoin::USDC).unwrap();
-		assert_eq!(fee.est_fee, "1.386900");
+		assert_eq!(fee.est_fee, "1.206000");
 		// Removing a coin also removes its approval cost. Unused DAI is never approved.
 		let remaining = custodial_batch_quote(&params, &items[1..]).unwrap();
-		assert_eq!(remaining[0].est_fee, "0.693450");
+		assert_eq!(remaining[0].est_fee, "0.603000");
 		params
 			.coin_entries
 			.iter_mut()
@@ -1621,7 +1709,7 @@ mod tests {
 			.unwrap()
 			.coin_price = 0.5;
 		let repriced = custodial_batch_quote(&params, &items[1..]).unwrap();
-		assert_eq!(repriced[0].est_fee, "1.386900");
+		assert_eq!(repriced[0].est_fee, "1.206000");
 	}
 
 	#[test]
