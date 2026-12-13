@@ -410,6 +410,15 @@ impl ChainName {
 		}
 	}
 
+	/// The fixed UniFi platform fee per recipient, in millionths of one US dollar.
+	pub const fn platform_payment_fee_usd_micros(self) -> u64 {
+		match self {
+			Self::Ethereum => 1_000,
+			Self::Polygon => 500,
+			Self::Sepolia | Self::Anvil => 0,
+		}
+	}
+
 	/// Get the gas limit (max. feasible for prediction so that the actual gas consumed is lower
 	/// than the predicted) of all the used functions (in onchain payment) for a given
 	/// coin. Although all the ERC20 tokens have same gas usage irrespective of chains. But, just
