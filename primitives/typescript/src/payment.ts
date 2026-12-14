@@ -110,6 +110,8 @@ export interface PaymentHistory {
 interface SavePaymentBatch {
   scheds?: PaymentSchedule[] | null;
   save_batch: boolean;
+  /** Save the network and ordered payment items. Requires save_batch. */
+  save_batch_payload?: boolean;
   batch_name?: string;
 }
 

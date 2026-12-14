@@ -42,6 +42,7 @@ async fn main() -> eyre::Result<()> {
 		],
 		scheds: None,
 		save_batch: true,
+		save_batch_payload: true,
 		batch_name: Some("Example payroll".to_owned()),
 	};
 
