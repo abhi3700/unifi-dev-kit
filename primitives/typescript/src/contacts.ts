@@ -1,3 +1,4 @@
+import type { BulkPaymentItem } from "./payment.js";
 import type { ChainProtocol, StableCoin, ChainName } from "./types.js";
 
 export interface RecipientProfile {
@@ -48,7 +49,10 @@ export interface ContactPage {
 }
 
 export interface ContactBatchViewPage {
-  batches: (Omit<ContactBatch, "contact_ids"> & { contacts: Contact[] })[];
+  batches: (Omit<ContactBatch, "contact_ids"> & {
+    contacts: Contact[];
+    payment_payload?: { chain: ChainName; items: BulkPaymentItem[] };
+  })[];
   total: number;
   next_cursor?: string;
 }

@@ -58,6 +58,7 @@ POST {{HOST}}/v1/payment/onchain/cw_bulkpay/{{USER_ID}}/{{IS_FEE_INCL}}
     ],
     "scheds": null,
     "save_batch": true,
+    "save_batch_payload": true,
     "batch_name": "Managed payroll"
 }
 
@@ -171,6 +172,7 @@ POST {{HOST}}/v1/payment/onchain/ncw_bulkpay/{{USER_ID}}
     },
     "scheds": null,
     "save_batch": true,
+    "save_batch_payload": true,
     "batch_name": "Self-custodial payroll"
 }
 

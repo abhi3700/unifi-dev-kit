@@ -269,6 +269,9 @@ pub struct ContactBatchPage {
 /// One saved batch with the complete contact records required by the client Batch View.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct ContactBatchWithContacts {
+	/// Unsigned payment rows in submission order, including repeated recipients.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub payment_payload: Option<BulkPayItemRequest>,
 	pub id: String,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
@@ -1096,6 +1099,7 @@ fn deserialize_payout<'de, D: serde::Deserializer<'de>>(
 	Default,
 	Clone,
 	PartialEq,
+	Eq,
 )]
 pub enum Memo {
 	#[default]
@@ -1190,6 +1194,7 @@ impl FromStr for Memo {
 	Clone,
 	Copy,
 	PartialEq,
+	Eq,
 )]
 pub enum ApiPlan {
 	#[default]
@@ -1998,6 +2003,9 @@ pub struct PayOnchainNcwBulkRequest {
 	pub scheds: Option<Vec<Sched>>,
 	/// Persist the deduplicated recipients as one reusable contact batch.
 	pub save_batch: bool,
+	/// Save the network and ordered payment items for reuse. Ignored unless saving a batch.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub save_batch_payload: bool,
 	/// Optional display name for the saved batch. Ignored when `save_batch` is false.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub batch_name: Option<String>,
@@ -2021,6 +2029,9 @@ pub struct PayOnchainCwBulkRequest {
 	pub scheds: Option<Vec<Sched>>,
 	/// Persist the deduplicated recipients as one reusable contact batch.
 	pub save_batch: bool,
+	/// Save the network and ordered payment items for reuse. Ignored unless saving a batch.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub save_batch_payload: bool,
 	/// Optional display name for the saved batch. Ignored when `save_batch` is false.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub batch_name: Option<String>,
@@ -2179,6 +2190,7 @@ mod public_payment_contract_tests {
 			},
 			scheds: None,
 			save_batch: true,
+			save_batch_payload: true,
 			batch_name: Some("Payroll".to_owned()),
 			sponsored_approval_tx_hashes: Vec::new(),
 		};
@@ -2186,6 +2198,7 @@ mod public_payment_contract_tests {
 
 		assert!(serialized.get("scheds").is_none());
 		assert_eq!(serialized["save_batch"], true);
+		assert_eq!(serialized["save_batch_payload"], true);
 		assert_eq!(serialized["batch_name"], "Payroll");
 		assert_eq!(serialized["payload"]["base"]["batch"].as_array().unwrap().len(), 2);
 		assert_eq!(serialized["payload"]["base"]["tot_est_fee"], "0.24");
@@ -2211,6 +2224,7 @@ mod public_payment_contract_tests {
 			],
 			scheds: None,
 			save_batch: true,
+			save_batch_payload: true,
 			batch_name: Some("Payroll".to_owned()),
 		};
 		let serialized = serde_json::to_value(request).unwrap();
@@ -2218,6 +2232,7 @@ mod public_payment_contract_tests {
 		assert_eq!(serialized["chain"], "Sepolia");
 		assert!(serialized.get("scheds").is_none());
 		assert_eq!(serialized["save_batch"], true);
+		assert_eq!(serialized["save_batch_payload"], true);
 		assert_eq!(serialized["batch_name"], "Payroll");
 		assert_eq!(serialized["batch"].as_array().unwrap().len(), 2);
 		assert!(
@@ -2237,10 +2252,22 @@ mod public_payment_contract_tests {
 		assert!(!contacts.save_batch);
 
 		let mut cw = serde_json::to_value(PayOnchainCwBulkRequest::default()).unwrap();
+		assert!(cw.get("save_batch_payload").is_none());
+		assert!(
+			!serde_json::from_value::<PayOnchainCwBulkRequest>(cw.clone())
+				.unwrap()
+				.save_batch_payload
+		);
 		cw.as_object_mut().unwrap().remove("save_batch");
 		assert!(serde_json::from_value::<PayOnchainCwBulkRequest>(cw).is_err());
 
 		let mut ncw = serde_json::to_value(PayOnchainNcwBulkRequest::default()).unwrap();
+		assert!(ncw.get("save_batch_payload").is_none());
+		assert!(
+			!serde_json::from_value::<PayOnchainNcwBulkRequest>(ncw.clone())
+				.unwrap()
+				.save_batch_payload
+		);
 		ncw.as_object_mut().unwrap().remove("save_batch");
 		assert!(serde_json::from_value::<PayOnchainNcwBulkRequest>(ncw).is_err());
 
@@ -2426,7 +2453,7 @@ impl ScheduledPayOnchainPayload {
 	}
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct BulkPayItemRequest {
 	pub chain: ChainName,
 	pub items: Vec<BulkPayItem>,
@@ -2448,7 +2475,7 @@ impl BulkPayItemRequest {
 }
 
 /// `PayOnchainPayload` w/o `chain`.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct BulkPayItem {
 	pub coin: StableCoin,
 	pub to_address: String,

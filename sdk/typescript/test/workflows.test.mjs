@@ -42,10 +42,12 @@ test("bulk payment methods send canonical preflight coins and preserve recipient
     coin, to_address: `0x${String(index + 1).repeat(40)}`, amount: "1.23", memo: "BulkPay",
   }));
   const result = await client.createManagedBulkPayment("alice", false, {
-    chain: "Sepolia", batch, save_batch: false,
+    chain: "Sepolia", batch, save_batch: true, save_batch_payload: true,
   });
   assert.equal(calls[1].url, "http://127.0.0.1:3333/v1/payment/onchain/cw_bulkpay/alice/false");
-  assert.deepEqual((await calls[1].json()).batch, batch);
+  assert.deepEqual(await calls[1].json(), {
+    chain: "Sepolia", batch, save_batch: true, save_batch_payload: true,
+  });
   assert.deepEqual(result.receipt_ids, ["r1", "r2"]);
 });
 
