@@ -2677,6 +2677,12 @@ pub struct ApiMetadata {
 	pub duration: PaidPlanDuration,
 	pub credits: i64,
 	pub img_credits: i64,
+	/// Bulk payouts used during the current subscription period.
+	#[serde(default)]
+	pub bulk_payouts_used: i64,
+	/// Scheduled payments used during the current subscription period.
+	#[serde(default)]
+	pub scheduled_payments_used: i64,
 	/// When the plan purchased or renewed, the expiry timestamp is set. For instance, plan is
 	/// for a year. Then, expiry timestamp is set accordingly. By default, set for month for Free
 	/// plan.
@@ -2693,6 +2699,8 @@ impl Default for ApiMetadata {
 			duration,
 			credits: plan.credit_quota(duration),
 			img_credits: plan.img_credit_quota(duration),
+			bulk_payouts_used: 0,
+			scheduled_payments_used: 0,
 			expiry_at: now_timestamp_secs() as i64 + duration.to_seconds(),
 		}
 	}
@@ -2747,6 +2755,23 @@ impl From<ApiKey> for Bson {
 mod api_key_contract_tests {
 	use super::*;
 	use serde_json::json;
+
+	#[test]
+	fn api_metadata_reads_payment_usage_and_defaults_legacy_records_to_zero() {
+		let mut document = bson::to_document(&ApiMetadata::free()).unwrap();
+		document.remove("bulk_payouts_used");
+		document.remove("scheduled_payments_used");
+		let legacy = bson::from_document::<ApiMetadata>(document.clone()).unwrap();
+		assert_eq!(legacy.bulk_payouts_used, 0);
+		assert_eq!(legacy.scheduled_payments_used, 0);
+
+		document.insert("bulk_payouts_used", 1i64);
+		document.insert("scheduled_payments_used", 2i64);
+		let metadata = bson::from_document::<ApiMetadata>(document).unwrap();
+		let response = serde_json::to_value(metadata).unwrap();
+		assert_eq!(response["bulk_payouts_used"], 1);
+		assert_eq!(response["scheduled_payments_used"], 2);
+	}
 
 	#[test]
 	fn one_time_api_key_summary_never_contains_secret_material() {
