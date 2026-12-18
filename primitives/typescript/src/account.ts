@@ -7,6 +7,8 @@ export interface ApiAccount {
     duration: PaidPlanDuration;
     credits: number;
     img_credits: number;
+    bulk_payouts_used?: number;
+    scheduled_payments_used?: number;
     expiry_at: number;
   };
   keys: { name: string; created_at: number }[];
