@@ -86,6 +86,8 @@ export interface PaymentReceipt {
   reorg_retryable?: boolean;
   start_ts_us: number;
   end_ts_us: number;
+  /** Time UniFi recorded finality, in Unix microseconds. Older receipts may omit it. */
+  finalized_at_us?: number;
 }
 
 export interface PaymentHistoryQuery {
