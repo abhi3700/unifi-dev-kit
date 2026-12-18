@@ -920,8 +920,12 @@ pub struct OcPayReceipt {
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub reorg_retryable: bool,
 	pub start_ts_us: i64,
-	/// Time of confirmation or pre-submission failure, in microseconds.
+	/// Confirmation or failure time in microseconds. Finalized receipts use the transaction block
+	/// time.
 	pub end_ts_us: i64,
+	/// Time UniFi recorded finality, in Unix microseconds. Older receipts may omit it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub finalized_at_us: Option<i64>,
 }
 
 impl Default for OcPayReceipt {
@@ -950,6 +954,7 @@ impl Default for OcPayReceipt {
 			reorg_retryable: false,
 			start_ts_us: Default::default(),
 			end_ts_us: Default::default(),
+			finalized_at_us: None,
 		}
 	}
 }
@@ -1020,6 +1025,21 @@ impl OcPayReceiptStatus {
 
 	pub fn is_finalized(&self) -> bool {
 		self.eq(&Self::Finalized)
+	}
+
+	/// Time of the current receipt status, with the block time as the legacy finality fallback.
+	pub fn timestamp_us(
+		self,
+		start_ts_us: i64,
+		end_ts_us: i64,
+		finalized_at_us: Option<i64>,
+	) -> i64 {
+		let timestamp = match self {
+			Self::Submitted => start_ts_us,
+			Self::Finalized => finalized_at_us.filter(|time| *time > 0).unwrap_or(end_ts_us),
+			Self::Confirmed | Self::Failed | Self::Reorged => end_ts_us,
+		};
+		if timestamp > 0 { timestamp } else { start_ts_us }
 	}
 }
 
